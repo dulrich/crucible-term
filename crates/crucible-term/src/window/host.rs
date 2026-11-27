@@ -438,6 +438,32 @@ impl Host {
         Ok((id, root_pid))
     }
 
+    /// Start a windowless session running `argv` with `env` on a new PTY: the session half only,
+    /// never a surface, with no Wayland connection required (connected, lost or never connected
+    /// makes no difference). Unfocused, as [`Host::detach`] leaves a session, so the blink timer
+    /// never wakes an idle daemon. Returns the session id and the child pid.
+    pub(crate) fn spawn_windowless(
+        &mut self,
+        cfg: &Config,
+        argv: Vec<OsString>,
+        env: Vec<(OsString, OsString)>,
+    ) -> Result<(TermId, u32), WindowError> {
+        let pty = Pty::spawn(&SpawnSpec {
+            argv,
+            cwd: cfg.cwd.clone(),
+            env,
+            size: (cfg.cols, cfg.rows),
+        })
+        .map_err(WindowError::Pty)?;
+        let id = TermId(self.next_id);
+        self.next_id += 1;
+        let mut term = self.new_session(id, cfg, pty)?;
+        term.focused = false;
+        let root_pid = term.pty.pid();
+        self.terms.insert(id, term);
+        Ok((id, root_pid))
+    }
+
     /// Bind the freshly created toplevel `window` (and its viewport / fractional-scale objects)
     /// to the surface-less `term`: title, app id, first commit, the shm pool sized from
     /// `term.logical`, the scale mode and the route from `surface_id`. Shared by

@@ -176,20 +176,16 @@ fn flush_input(h: &mut Headless, id: TermId) -> bool {
     }
 }
 
-impl Backend for Headless {
-    fn has_identity(&self) -> bool {
-        self.identity
-    }
-    fn open(
+impl Headless {
+    /// Spawn a session on a new PTY: `attached` for a window open, false for a windowless spawn
+    /// (no display needed, no window).
+    fn start(
         &mut self,
         cfg: &crate::window::Config,
         argv: Vec<OsString>,
         env: Vec<(OsString, OsString)>,
-        _grant: Option<String>,
+        attached: bool,
     ) -> Result<(TermId, u32), String> {
-        if self.is_lost() {
-            return Err("no Wayland connection".into());
-        }
         let pty = Pty::spawn(&SpawnSpec {
             argv,
             cwd: cfg.cwd.clone(),
@@ -254,7 +250,7 @@ impl Backend for Headless {
                 pty,
                 tokens,
                 exit: None,
-                attached: true,
+                attached,
                 session: Session::new(
                     usize::from(cfg.cols),
                     usize::from(cfg.rows),
@@ -271,6 +267,33 @@ impl Backend for Headless {
             },
         );
         Ok((id, pid))
+    }
+}
+
+impl Backend for Headless {
+    fn has_identity(&self) -> bool {
+        self.identity
+    }
+    fn open(
+        &mut self,
+        cfg: &crate::window::Config,
+        argv: Vec<OsString>,
+        env: Vec<(OsString, OsString)>,
+        _grant: Option<String>,
+    ) -> Result<(TermId, u32), String> {
+        if self.is_lost() {
+            return Err("no Wayland connection".into());
+        }
+        self.start(cfg, argv, env, true)
+    }
+
+    fn spawn(
+        &mut self,
+        cfg: &crate::window::Config,
+        argv: Vec<OsString>,
+        env: Vec<(OsString, OsString)>,
+    ) -> Result<(TermId, u32), String> {
+        self.start(cfg, argv, env, false)
     }
 
     fn close(&mut self, id: TermId) {

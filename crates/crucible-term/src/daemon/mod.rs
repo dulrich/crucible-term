@@ -35,7 +35,7 @@ use crate::config;
 use crate::spawn_env::strip_cde_vars;
 use crate::window::identity;
 use crate::window::{self, Host, TermId};
-use crate::wire::{self, Msg, Open};
+use crate::wire::{self, Msg, New, Open};
 use smithay_client_toolkit::reexports::calloop::generic::Generic;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::reexports::calloop::{
@@ -76,6 +76,15 @@ pub trait Backend: 'static {
         argv: Vec<OsString>,
         env: Vec<(OsString, OsString)>,
         grant: Option<String>,
+    ) -> Result<(TermId, u32), String>;
+    /// Start a windowless session running `argv` with `env`: no surface now or later, no
+    /// display required (connected, lost or never connected alike); returns the session id and
+    /// the child pid.
+    fn spawn(
+        &mut self,
+        cfg: &window::Config,
+        argv: Vec<OsString>,
+        env: Vec<(OsString, OsString)>,
     ) -> Result<(TermId, u32), String>;
     /// Whether this backend can bind a window identity (the compositor advertises the global).
     fn has_identity(&self) -> bool {
@@ -159,6 +168,15 @@ impl Backend for Host {
         grant: Option<String>,
     ) -> Result<(TermId, u32), String> {
         self.open_window(cfg, argv, env, grant)
+            .map_err(|e| e.to_string())
+    }
+    fn spawn(
+        &mut self,
+        cfg: &window::Config,
+        argv: Vec<OsString>,
+        env: Vec<(OsString, OsString)>,
+    ) -> Result<(TermId, u32), String> {
+        self.spawn_windowless(cfg, argv, env)
             .map_err(|e| e.to_string())
     }
     fn has_identity(&self) -> bool {
@@ -357,6 +375,70 @@ fn do_open<B: Backend>(st: &mut State, b: &mut B, conn: u64, o: Open, granted: b
     }
 }
 
+/// Run a `New`: check the key (`bad-key`), refuse a key a live session holds (`key-live`; the
+/// liveness `attach` resolves against), spawn the windowless session and register the key with
+/// its record claim. The requesting connection owns nothing (`conn: None`), so its EOF closes
+/// nothing.
+fn do_new<B: Backend>(st: &mut State, b: &mut B, conn: u64, n: New) {
+    let refuse = |st: &mut State, reason: &str| {
+        st.send(
+            conn,
+            &Msg::Refused {
+                reason: reason.into(),
+            },
+        );
+    };
+    if !wire::valid_key(&n.key) {
+        refuse(st, "bad-key");
+        return;
+    }
+    if let Some(old) = st.find(|r| r.key.as_deref() == Some(n.key.as_str())) {
+        if b.view(old).is_some_and(|v| !v.finishing) {
+            eprintln!("crucible-term: daemon: client {conn}: new: key names live session {old}");
+            refuse(st, "key-live");
+            return;
+        }
+        // A finishing session gives the key up to the new one.
+        if let Some(r) = st.sessions.get_mut(&old) {
+            r.key = None;
+        }
+    }
+    let lookup = |k: &str| n.env.iter().find(|(e, _)| e == k).map(|(_, v)| v.clone());
+    let cfg = config::window_config(
+        &lookup,
+        config::Spawn {
+            overrides: &n.overrides,
+            cwd: n.cwd.clone(),
+            app_id: None,
+            title: n.title.as_deref(),
+        },
+    );
+    match b.spawn(&cfg, n.argv, strip_cde_vars(n.env)) {
+        Ok((id, root_pid)) => {
+            let mut rec = SessionRec {
+                windowless: true,
+                cfg_title: n.title,
+                ..SessionRec::default()
+            };
+            (rec.record, rec.claim_wait) = claim_record(st, b, id, &n.key);
+            rec.key = Some(n.key);
+            st.sessions.insert(id, rec);
+            eprintln!("crucible-term: daemon: client {conn}: windowless session {id}");
+            st.send(
+                conn,
+                &Msg::Opened {
+                    root_pid,
+                    reattached: false,
+                },
+            );
+        }
+        Err(reason) => {
+            eprintln!("crucible-term: daemon: new: {reason}");
+            refuse(st, &reason);
+        }
+    }
+}
+
 /// The record half of a granted, keyed open that registered `key` on the new session `id`
 /// (reattach and no-steal were ruled out first): take the key's record and, when this daemon
 /// newly owns it, replay it into the session before the child's first output (no dispatch has
@@ -429,8 +511,10 @@ fn try_reattach<B: Backend>(st: &mut State, b: &mut B, conn: u64, o: &Open) -> b
     let Some(id) = o
         .session_key
         .as_deref()
-        .and_then(|k| st.find(|r| r.key.as_deref() == Some(k)))
+        .and_then(|k| st.find(|r| !r.windowless && r.key.as_deref() == Some(k)))
     else {
+        // No key, an unknown key, or a windowless session's key (never bound to a surface:
+        // `do_open` spawns unregistered beside it).
         return false;
     };
     if !b.is_detached(id) {
@@ -523,6 +607,10 @@ fn on_msg<B: Backend>(st: &mut State, b: &mut B, cx: &Sched<B>, conn: u64, m: Ms
             do_open(st, b, conn, o, granted);
             true
         }
+        Msg::New(n) => {
+            do_new(st, b, conn, n);
+            true
+        }
         Msg::Close => {
             if let Some(id) = st.find(|r| r.conn == Some(conn)) {
                 st.final_capture(b, id);
@@ -535,7 +623,8 @@ fn on_msg<B: Backend>(st: &mut State, b: &mut B, cx: &Sched<B>, conn: u64, m: Ms
         | Msg::Input { .. }
         | Msg::Resize { .. }
         | Msg::Detach
-        | Msg::Kill { .. }) => viewers::on_msg(st, b, conn, m),
+        | Msg::Kill { .. }
+        | Msg::Has { .. }) => viewers::on_msg(st, b, conn, m),
         other => {
             eprintln!("crucible-term: daemon: client {conn}: unexpected {other:?}");
             false

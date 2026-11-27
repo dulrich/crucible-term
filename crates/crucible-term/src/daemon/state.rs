@@ -53,6 +53,10 @@ pub(super) struct SessionRec {
     pub(super) killers: Vec<u64>,
     /// The title the viewers were last sent.
     pub(super) title: String,
+    /// Started by `New`: never gets a surface, exempt from `detached-timeout`.
+    pub(super) windowless: bool,
+    /// The configured `--title` of a windowless session (its `ls` title until the child sets one).
+    pub(super) cfg_title: Option<String>,
 }
 
 /// A busy record claim waiting for its next retry.
@@ -113,6 +117,7 @@ impl State {
 /// - reconnected (lost → connected): every live session still detached gets `now + timeout`;
 /// - a deadline that passes on a still-detached session closes it (SIGHUP grace) and drops its
 ///   key (never reattached); a passed orphan expiry closes a session still attached and unowned;
+/// - a windowless session (`New`) is never armed;
 /// - a session with an attached viewer is claimed: no detached deadline is armed or honoured
 ///   (attaching clears it, the last viewer leaving re-arms it: [`super::viewers::leave`]).
 ///
@@ -133,7 +138,7 @@ pub(super) fn detached_clock<B: Backend>(
         let detached = b.is_detached(id);
         match r.expiry {
             _ if lost => r.expiry = None,
-            None if was_lost && detached && r.viewers.is_empty() => {
+            None if was_lost && detached && r.viewers.is_empty() && !r.windowless => {
                 r.expiry = timeout.map(|t| Expiry::Detached(now + t));
             }
             Some(Expiry::Detached(d)) if d <= now => {
@@ -203,6 +208,14 @@ mod clock_tests {
         fn attach(&mut self, id: TermId, _: Option<String>) -> Result<u32, String> {
             self.detached.remove(&id);
             Ok(1)
+        }
+        fn spawn(
+            &mut self,
+            _: &window::Config,
+            _: Vec<OsString>,
+            _: Vec<(OsString, OsString)>,
+        ) -> Result<(TermId, u32), String> {
+            Err("fake".into())
         }
     }
 
@@ -295,5 +308,25 @@ mod clock_tests {
         assert_eq!(orphan_count(&st), 0);
         detached_clock(&mut st, &mut b, true, false, t0 + ORPHAN_GRACE * 2);
         assert_eq!(b.closed, [S1], "the detached session waits for reattach");
+    }
+
+    #[test]
+    fn a_windowless_session_is_never_armed_by_a_reconnect() {
+        let t = Duration::from_secs(30);
+        let mut st = State {
+            detached_timeout: Some(t),
+            ..two()
+        };
+        st.sessions.get_mut(&S1).unwrap().windowless = true;
+        let mut b = Fake {
+            detached: [S1, S2].into(),
+            ..Fake::default()
+        };
+        let t0 = Instant::now();
+        detached_clock(&mut st, &mut b, true, false, t0);
+        assert_eq!(st.sessions[&S1].expiry, None);
+        assert_eq!(st.sessions[&S2].expiry, Some(Expiry::Detached(t0 + t)));
+        detached_clock(&mut st, &mut b, false, false, t0 + t);
+        assert_eq!(b.closed, [S2]);
     }
 }

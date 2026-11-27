@@ -1294,3 +1294,178 @@ fn the_cutover_installs_before_the_sigterm_and_enables_the_socket_after_the_exit
     assert!(dest.join("cterm").exists(), "{msg}");
     let _ = std::fs::remove_dir_all(&t);
 }
+
+impl Raw {
+    /// A raw v3 connection that has exchanged `hello` and sent nothing else.
+    fn hello(e: &Env) -> Raw {
+        let mut s = UnixStream::connect(e.socket()).expect("connect");
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut hello = 3u32.to_le_bytes().to_vec();
+        bytes(&mut hello, b"test");
+        s.write_all(&frame(1, &hello)).unwrap();
+        let mut r = Raw { s, buf: Vec::new() };
+        assert_eq!(r.next().0, 1, "hello first");
+        r
+    }
+
+    fn send(&mut self, tag: u8, payload: &[u8]) {
+        self.s.write_all(&frame(tag, payload)).unwrap();
+    }
+}
+
+/// The reason of a `refused` frame.
+fn refused(f: (u8, Vec<u8>)) -> String {
+    assert_eq!(f.0, 4, "refused, got tag {} {:?}", f.0, f.1);
+    String::from_utf8(f.1[4..].to_vec()).unwrap()
+}
+
+/// `new` (tag 17) of `sh -c script` under `key`, titled `title`, on a fresh connection that is
+/// dropped right after the reply (the requester owns nothing): the reply frame.
+fn new_session(e: &Env, script: &str, title: Option<&str>, key: &str) -> (u8, Vec<u8>) {
+    let mut r = Raw::hello(e);
+    let mut n = Vec::new();
+    let argv = ["sh", "-c", script];
+    n.extend_from_slice(&(argv.len() as u32).to_le_bytes());
+    for a in argv {
+        bytes(&mut n, a.as_bytes());
+    }
+    bytes(&mut n, b"/");
+    n.extend_from_slice(&1u32.to_le_bytes());
+    bytes(&mut n, b"PATH");
+    bytes(&mut n, std::env::var("PATH").unwrap_or_default().as_bytes());
+    n.extend_from_slice(&0u32.to_le_bytes());
+    opt(&mut n, title);
+    bytes(&mut n, key.as_bytes());
+    r.send(17, &n);
+    r.next()
+}
+
+/// `has` (tag 18) for `token`: the reply frame.
+fn has(e: &Env, token: &str) -> (u8, Vec<u8>) {
+    let mut r = Raw::hello(e);
+    let mut p = Vec::new();
+    bytes(&mut p, token.as_bytes());
+    r.send(18, &p);
+    r.next()
+}
+
+/// A viewer attached to `token` at 80x24 (after the `attached` reply).
+fn view(e: &Env, token: &str) -> Raw {
+    let mut r = Raw::hello(e);
+    let mut p = Vec::new();
+    bytes(&mut p, token.as_bytes());
+    p.extend_from_slice(&80u32.to_le_bytes());
+    p.extend_from_slice(&24u32.to_le_bytes());
+    r.send(9, &p);
+    loop {
+        let (tag, _) = r.next();
+        if tag == 15 {
+            return r;
+        }
+        assert_eq!(tag, 16, "output before attached, got {tag}");
+    }
+}
+
+/// Start the headless daemon with `env` and wait for its socket.
+fn start_daemon(e: &Env, env: &[(&str, &str)]) {
+    let mut c = e.sh("exit 0");
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let _ = status(c);
+    assert!(e.daemon_pid().is_some(), "daemon listening: {}", e.log());
+}
+
+/// A windowless `new` on a daemon that never connected a display: listed with its `--title`,
+/// `has` finds it (by key and prefix) while the requester is gone, a second `new` on the key is
+/// `key-live`, a malformed key `bad-key`, a shared prefix `ambiguous`; a viewer ends the child,
+/// which removes the session.
+#[test]
+fn a_windowless_session_is_listed_attached_and_ends_with_its_child() {
+    let e = Env::new("new");
+    start_daemon(&e, &[("CTERM_DEBUG_HEADLESS_NO_DISPLAY", "1")]);
+    let f = new_session(&e, "read x; exit 3", Some("agent-x"), KEY);
+    assert_eq!(f.0, 3, "opened: {:?} {}", f.1, e.log());
+    assert_eq!(f.1[4], 0, "never reattached");
+    let pid = i32::from_le_bytes([f.1[0], f.1[1], f.1[2], f.1[3]]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(alive(pid), "the requester's EOF closed nothing");
+    assert_eq!(has(&e, KEY).0, 15);
+    assert_eq!(has(&e, &KEY[..8]).0, 15);
+    assert_eq!(refused(has(&e, "00000000")), "no-session");
+    assert_eq!(refused(new_session(&e, "exit 0", None, KEY)), "key-live");
+    for bad in ["", "0123456789ABCDEF0123456789abcdef", "abc"] {
+        assert_eq!(refused(new_session(&e, "exit 0", None, bad)), "bad-key");
+    }
+    // The configured title stands in until the child sets one; the key is listed.
+    let mut l = Raw::hello(&e);
+    l.send(8, &[]);
+    let (tag, p) = l.next();
+    assert_eq!(tag, 14);
+    let p = String::from_utf8_lossy(&p);
+    assert!(p.contains("agent-x") && p.contains(KEY), "{p}");
+    // Two sessions sharing a key prefix.
+    let k2 = "0123ffffffffffffffffffffffffffff";
+    assert_eq!(new_session(&e, "sleep 5", None, k2).0, 3);
+    assert_eq!(refused(has(&e, "0123")), "ambiguous");
+    // The viewer types the line the child reads: exit 3 reaches the viewer, the session is gone.
+    let mut v = view(&e, &KEY[..8]);
+    let mut p = Vec::new();
+    bytes(&mut p, b"\n");
+    v.send(10, &p);
+    loop {
+        let (tag, p) = v.next();
+        if tag == 5 {
+            assert_eq!(i32::from_le_bytes([p[0], p[1], p[2], p[3]]), 3);
+            break;
+        }
+    }
+    assert!(until(Duration::from_secs(5), || has(&e, KEY).0 == 4));
+    assert_eq!(refused(has(&e, KEY)), "no-session");
+}
+
+/// `detached-timeout 1`: a windowless session survives a loss → reconnect and a viewer leaving
+/// after it, and a granted keyed `open` naming its key never binds it.
+#[test]
+fn a_windowless_session_is_exempt_from_the_timeout_and_never_bound() {
+    let e = Env::new("new-timeout");
+    e.config("detached-timeout 1\n");
+    start_daemon(
+        &e,
+        &[
+            ("CTERM_DEBUG_HEADLESS_LOSS_MS", "800"),
+            ("CTERM_DEBUG_HEADLESS_RECONNECT_MS", "200"),
+            ("CTERM_DEBUG_HEADLESS_IDENTITY", "1"),
+        ],
+    );
+    let f = new_session(
+        &e,
+        "trap 'exit 0' HUP; while :; do sleep 0.05; done",
+        None,
+        KEY,
+    );
+    assert_eq!(f.0, 3, "{}", e.log());
+    let pid = i32::from_le_bytes([f.1[0], f.1[1], f.1[2], f.1[3]]);
+    wait_log(&e, "daemon: reconnected");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(alive(pid) && has(&e, KEY).0 == 15, "reaped after reconnect");
+    // The last viewer leaving does not arm it either.
+    let mut v = view(&e, KEY);
+    v.send(12, &[]);
+    drop(v);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        alive(pid) && has(&e, KEY).0 == 15,
+        "reaped after the viewer left"
+    );
+    // A granted open naming the key spawns beside it, unregistered.
+    let mut o = Raw::open(&e, "sleep 5", Some("g"), Some(KEY));
+    let (opid, re) = o.opened();
+    assert!(!re && opid != pid);
+    assert!(
+        e.log().contains("already names live session"),
+        "{}",
+        e.log()
+    );
+    assert!(!e.log().contains("unclaimed after"), "{}", e.log());
+}

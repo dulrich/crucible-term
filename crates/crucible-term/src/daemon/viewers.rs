@@ -266,7 +266,7 @@ fn promote<B: Backend>(st: &mut State, b: &mut B, conn: u64, now: Instant) {
 
 /// `conn`'s viewer leaves its session (detach, hang-up, drop): the size goes back to the window,
 /// else to the most recently active remaining viewer, and the last viewer leaving a detached
-/// session re-arms `detached-timeout`. Returns the viewer (for its leave sequence).
+/// session re-arms `detached-timeout` (never a windowless one). Returns the viewer (for its leave sequence).
 pub(super) fn leave<B: Backend>(st: &mut State, b: &mut B, conn: u64) -> Option<Viewer> {
     let w = st.conns.get_mut(&conn)?.watch.take()?;
     let id = w.session;
@@ -275,6 +275,7 @@ pub(super) fn leave<B: Backend>(st: &mut State, b: &mut B, conn: u64) -> Option<
     r.viewers.retain(|&v| v != conn);
     if r.viewers.is_empty()
         && r.expiry.is_none()
+        && !r.windowless
         && let Some(t) = timeout
         && b.is_detached(id)
         && !b.is_lost()
@@ -328,7 +329,14 @@ pub(super) fn on_msg<B: Backend>(st: &mut State, b: &mut B, conn: u64, m: Msg) -
                         id: id.0,
                         key: r.key.clone(),
                         pid: i.pid,
-                        title: wire::truncate(&i.title, wire::MAX_FIELD),
+                        // A windowless session shows its `--title` until the child sets one.
+                        title: wire::truncate(
+                            match (&r.cfg_title, r.windowless && i.title.is_empty()) {
+                                (Some(t), true) => t,
+                                _ => &i.title,
+                            },
+                            wire::MAX_FIELD,
+                        ),
                         cwd: wire::truncate(&i.cwd.to_string_lossy(), wire::MAX_FIELD),
                         cols: cols as u32,
                         rows: rows as u32,
@@ -458,6 +466,22 @@ pub(super) fn on_msg<B: Backend>(st: &mut State, b: &mut B, conn: u64, m: Msg) -
                 }
                 st.final_capture(b, id);
                 b.close(id);
+            }
+            Err(reason) => refuse(st, conn, reason),
+        },
+        // Read-only liveness: the live, non-finishing set `attach` resolves against.
+        Msg::Has { token } => match resolve_in(st, b, &token) {
+            Ok(id) => {
+                let (cols, rows) = b.view(id).map_or((0, 0), |v| v.session.size());
+                reply(
+                    st,
+                    conn,
+                    &Msg::Attached {
+                        id: id.0,
+                        cols: cols as u32,
+                        rows: rows as u32,
+                    },
+                );
             }
             Err(reason) => refuse(st, conn, reason),
         },

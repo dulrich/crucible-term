@@ -18,6 +18,15 @@
 //! (geometry 0 or above [`MAX_GEOMETRY`]), `already-attached` (the connection already views or
 //! owns a session). Bounds: `Output` payloads are at most [`OUTPUT_CHUNK`] bytes, `Sessions`
 //! titles and cwds at most [`MAX_FIELD`] bytes and at most [`MAX_ENTRIES`] entries.
+//!
+//! Windowless sessions (protocol 3, tags 17–18, added the same way). [`Msg::New`] starts a
+//! session with no display and no grant, keyed by a [`valid_key`] key; it is answered
+//! [`Msg::Opened`] (`reattached: false`) or [`Msg::Refused`] with `bad-key` (not 32 lowercase hex
+//! digits), `key-live` (a live session holds the key) or the spawn error. The requesting
+//! connection owns nothing: closing it leaves the session running, and it never gets a window.
+//! [`Msg::Has`] asks whether a session token names one live session; it changes nothing and is
+//! answered [`Msg::Attached`] with the session's id and size, or `Refused` with `no-session` /
+//! `ambiguous`.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -84,6 +93,30 @@ pub struct Open {
     /// adopts it when it has no live connection; a live connection to another display refuses
     /// the open `other-display`.
     pub display: PathBuf,
+}
+
+/// `new`: one windowless session (no display, no grant, no window ever).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct New {
+    /// The child's argv.
+    pub argv: Vec<OsString>,
+    /// The client-resolved working directory.
+    pub cwd: PathBuf,
+    /// The child's environment.
+    pub env: Vec<(OsString, OsString)>,
+    /// `-o` overrides, raw `key=value`.
+    pub overrides: Vec<String>,
+    /// `--title`.
+    pub title: Option<String>,
+    /// The session key (checked by the daemon with [`valid_key`], refused `bad-key`).
+    pub key: String,
+}
+
+/// A session key is exactly 32 lowercase hex digits (the shape of a CDE key).
+pub fn valid_key(k: &str) -> bool {
+    k.len() == 32
+        && k.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// One message.
@@ -170,6 +203,14 @@ pub enum Msg {
         /// VT bytes.
         bytes: Vec<u8>,
     },
+    /// Client → daemon: start a windowless session (answered `Opened` or `Refused`).
+    New(New),
+    /// Client → daemon: does `token` name one live session? Answered `Attached` (found) or
+    /// `Refused` (`no-session`, `ambiguous`).
+    Has {
+        /// A session token.
+        token: String,
+    },
 }
 
 /// A malformed frame.
@@ -220,6 +261,8 @@ const T_KILL: u8 = 13;
 const T_SESSIONS: u8 = 14;
 const T_ATTACHED: u8 = 15;
 const T_OUTPUT: u8 = 16;
+const T_NEW: u8 = 17;
+const T_HAS: u8 = 18;
 
 struct W(Vec<u8>);
 
@@ -346,6 +389,29 @@ pub fn encode(m: &Msg) -> Vec<u8> {
         Msg::Output { bytes } => {
             w.0.push(T_OUTPUT);
             w.bytes(bytes);
+        }
+        Msg::New(n) => {
+            w.0.push(T_NEW);
+            w.u32(n.argv.len() as u32);
+            for a in &n.argv {
+                w.bytes(a.as_bytes());
+            }
+            w.bytes(n.cwd.as_os_str().as_bytes());
+            w.u32(n.env.len() as u32);
+            for (k, v) in &n.env {
+                w.bytes(k.as_bytes());
+                w.bytes(v.as_bytes());
+            }
+            w.u32(n.overrides.len() as u32);
+            for s in &n.overrides {
+                w.bytes(s.as_bytes());
+            }
+            w.opt(&n.title);
+            w.bytes(n.key.as_bytes());
+        }
+        Msg::Has { token } => {
+            w.0.push(T_HAS);
+            w.bytes(token.as_bytes());
         }
     }
     debug_assert!(
@@ -490,6 +556,24 @@ pub fn decode_body(body: &[u8]) -> Result<Msg, WireError> {
             rows: r.u32()?,
         },
         T_OUTPUT => Msg::Output { bytes: r.bytes()? },
+        T_NEW => {
+            let mut n = New::default();
+            for _ in 0..r.count()? {
+                n.argv.push(r.os()?);
+            }
+            n.cwd = PathBuf::from(r.os()?);
+            for _ in 0..r.count()? {
+                let k = r.os()?;
+                n.env.push((k, r.os()?));
+            }
+            for _ in 0..r.count()? {
+                n.overrides.push(r.string()?);
+            }
+            n.title = r.opt()?;
+            n.key = r.string()?;
+            Msg::New(n)
+        }
+        T_HAS => Msg::Has { token: r.string()? },
         t => return Err(WireError::UnknownTag(t)),
     };
     if !r.0.is_empty() {
@@ -634,6 +718,18 @@ mod tests {
             Msg::Output {
                 bytes: b"\x1b[H".to_vec(),
             },
+            Msg::New(New {
+                argv: vec!["sh".into()],
+                cwd: "/tmp".into(),
+                env: vec![("A".into(), "1".into())],
+                overrides: vec!["font-size=9".into()],
+                title: Some("agent".into()),
+                key: "0123456789abcdef0123456789abcdef".into(),
+            }),
+            Msg::New(New::default()),
+            Msg::Has {
+                token: "ab12".into(),
+            },
         ]
     }
 
@@ -698,6 +794,38 @@ mod tests {
                 ..Open::default()
             }));
             assert_eq!(decode(&f), Err(WireError::BadDisplay), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn windowless_tags_and_the_key_rule() {
+        assert_eq!(encode(&Msg::New(New::default()))[4], 17);
+        assert_eq!(
+            encode(&Msg::Has { token: "7".into() })[4..],
+            [18, 1, 0, 0, 0, b'7']
+        );
+        // The key shape `New` requires (`bad-key` otherwise): 32 lowercase hex digits exactly.
+        assert!(valid_key("0123456789abcdef0123456789abcdef"));
+        for bad in [
+            "",
+            "0123456789abcdef0123456789abcde",
+            "0123456789abcdef0123456789abcdef0",
+            "0123456789ABCDEF0123456789abcdef",
+            "0123456789abcdef0123456789abcdeg",
+        ] {
+            assert!(!valid_key(bad), "{bad:?}");
+        }
+        // Truncated `New` bodies are errors, never a panic.
+        let f = encode(
+            &all()
+                .into_iter()
+                .find(|m| matches!(m, Msg::New(n) if !n.key.is_empty()))
+                .unwrap(),
+        );
+        for cut in 1..f.len() - 4 {
+            let mut g = f[..4 + cut].to_vec();
+            g[..4].copy_from_slice(&(cut as u32).to_le_bytes());
+            assert!(decode(&g).is_err(), "cut {cut}");
         }
     }
 

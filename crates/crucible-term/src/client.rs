@@ -34,18 +34,11 @@ const CLOSE_WAIT: Duration = Duration::from_millis(1500);
 /// The CDE session key variable; it never reaches a child's environment.
 pub const SESSION_VAR: &str = "CRUCIBLE_TERM_SESSION";
 
-/// A session key is exactly 32 lowercase hex chars.
-pub fn valid_key(k: &str) -> bool {
-    k.len() == 32
-        && k.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// The `open.session_key` for a raw `CRUCIBLE_TERM_SESSION` value: invalid is `None`, logged once.
 pub fn session_key(raw: Option<OsString>) -> Option<String> {
     let raw = raw?;
     match raw.to_str() {
-        Some(k) if valid_key(k) => Some(k.to_owned()),
+        Some(k) if wire::valid_key(k) => Some(k.to_owned()),
         _ => {
             eprintln!("crucible-term: ignoring malformed {SESSION_VAR} (want 32 lowercase hex)");
             None

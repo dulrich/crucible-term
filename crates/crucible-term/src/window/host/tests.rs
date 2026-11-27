@@ -316,3 +316,34 @@ fn a_key_press_reclaims_the_size_once() {
     assert!(h.take_window_active().is_empty(), "exactly once");
     close(&mut ev, &mut h, id);
 }
+
+/// A windowless spawn needs no connection, stays surface-less and unfocused across a reconnect
+/// attempt (no display adopted, then a missing one), and its child's exit is recorded.
+#[test]
+fn a_windowless_spawn_needs_no_connection_and_survives_a_reconnect_surface_less() {
+    let (mut ev, mut h) = host(true, None);
+    assert!(h.is_lost());
+    let cfg = Config::default();
+    let (id, pid) = h
+        .spawn_windowless(
+            &cfg,
+            vec!["sh".into(), "-c".into(), "read x; exit 5".into()],
+            vec![("PATH".into(), std::env::var_os("PATH").unwrap_or_default())],
+        )
+        .expect("spawn");
+    assert!(pid > 0);
+    assert!(h.is_detached(id));
+    assert!(
+        !h.terms[&id].focused,
+        "no blink timer for a windowless session"
+    );
+    assert!(!h.reconnect(), "no display adopted");
+    h.set_display(PathBuf::from("/nonexistent/wayland-x"));
+    assert!(!h.reconnect());
+    assert!(h.is_detached(id) && h.is_lost());
+    assert!(h.write_input(id, b"\n"));
+    assert_eq!(
+        run_until_exit(&mut ev, &mut h, id, Duration::from_secs(5)),
+        Some(5)
+    );
+}
