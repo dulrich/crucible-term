@@ -7,7 +7,7 @@
     { "path": "scripts/g3/g3.sh" },
     { "path": "scripts/g4/g4.sh" },
     { "path": "scripts/g2/spike-mem.sh" },
-    { "path": "crates/crucible-term/src/main.rs", "version": "semver", "subcommands": ["daemon", "ls", "attach", "kill"] }
+    { "path": "crates/crucible-term/src/main.rs", "version": "semver", "subcommands": ["daemon", "ls", "attach", "kill", "new", "has"] }
   ],
   "exclude": []
 }

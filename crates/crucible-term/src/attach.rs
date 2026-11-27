@@ -1,7 +1,9 @@
 //! `cterm ls`, `cterm attach` and `cterm kill`: viewer-side clients of the daemon wire, with no
-//! Wayland code on their path (they work in an ssh login with no display).
+//! Wayland code on their path (they work in an ssh login with no display). `cterm new` and
+//! `cterm has` are the windowless pair: start a keyed session with no display, ask whether one
+//! is live.
 //!
-//! All three connect to `$XDG_RUNTIME_DIR/cterm/daemon.sock` and let socket activation start the
+//! All of them connect to `$XDG_RUNTIME_DIR/cterm/daemon.sock` and let socket activation start the
 //! daemon; they never spawn one and never fall back to standalone. `attach` bridges this
 //! terminal to a session: raw mode, the terminal's size in `Attach`, every `Output` written to
 //! stdout unmodified, stdin forwarded as `Input` (through the [`Prefix`] state machine only),
@@ -17,7 +19,7 @@
 //! shell's own entry. The `HOST:` forms run ssh and, for `attach`, restore the termios and write
 //! the reset after ssh ends, since the far side cannot reach a terminal whose transport is gone.
 
-use crate::cli::Target;
+use crate::cli::{NewArgs, Target};
 use crate::client::read_msg;
 use crate::config;
 use crate::daemon::paths;
@@ -124,17 +126,23 @@ impl Conn {
 
     /// Send `m` and wait up to `budget` for one reply; `Err` carries the message to print.
     fn request(&mut self, m: &Msg, budget: Duration) -> Result<Msg, String> {
+        self.request_kind(m, budget).map_err(|(_, e)| e)
+    }
+
+    /// [`Conn::request`], with whether the daemon closed the connection with no reply (a daemon
+    /// that predates the message drops it) in the error.
+    fn request_kind(&mut self, m: &Msg, budget: Duration) -> Result<Msg, (bool, String)> {
         self.s
             .write_all(&wire::encode(m))
-            .map_err(|e| format!("daemon: {e}"))?;
+            .map_err(|e| (false, format!("daemon: {e}")))?;
         let _ = self.s.set_read_timeout(Some(budget));
         match read_msg(&mut self.s, &mut self.buf) {
             Ok(Some(reply)) => Ok(reply),
-            Ok(None) => Err(closed(&self.build)),
+            Ok(None) => Err((true, closed(&self.build))),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                Err("the daemon did not answer in time".into())
+                Err((false, "the daemon did not answer in time".into()))
             }
-            Err(e) => Err(format!("daemon: {e}")),
+            Err(e) => Err((false, format!("daemon: {e}"))),
         }
     }
 }
@@ -143,6 +151,14 @@ impl Conn {
 /// terminal's termios are saved first and restored afterwards, then [`Viewer::leave_all`] is
 /// written, however ssh ended.
 fn ssh(args: &[&str], restore: bool) -> ExitCode {
+    match run_ssh(args, restore) {
+        Ok(c) => code(c),
+        Err(e) => fail(&format!("ssh: {e}")),
+    }
+}
+
+/// [`ssh`], with a failure to start the `ssh` executable returned instead of reported.
+fn run_ssh(args: &[&str], restore: bool) -> std::io::Result<i32> {
     let stdin = rustix::stdio::stdin();
     let saved = if restore {
         termios::tcgetattr(stdin).ok()
@@ -156,13 +172,10 @@ fn ssh(args: &[&str], restore: bool) -> ExitCode {
     if restore && termios::isatty(rustix::stdio::stdout()) {
         write_blocking(&Viewer::leave_all());
     }
-    match status {
-        Ok(s) => {
-            use std::os::unix::process::ExitStatusExt;
-            code(s.code().or(s.signal().map(|n| 128 + n)).unwrap_or(1))
-        }
-        Err(e) => fail(&format!("ssh: {e}")),
-    }
+    status.map(|s| {
+        use std::os::unix::process::ExitStatusExt;
+        s.code().or(s.signal().map(|n| 128 + n)).unwrap_or(1)
+    })
 }
 
 /// Write all of `b` to stdout (a blocking fd), ignoring errors (the terminal may be gone).
@@ -266,6 +279,126 @@ pub fn kill(t: Target) -> ExitCode {
         Ok(Msg::Refused { reason }) => fail(&refusal(&reason, &t.session)),
         Ok(m) => fail(&format!("the daemon answered {m:?} to kill")),
         Err(e) => fail(&e),
+    }
+}
+
+/// The exit status of `new` and `has` when the daemon cannot be reached or is too old.
+const EXIT_NO_DAEMON: u8 = 3;
+/// The exit status of `new` when the key is already live.
+const EXIT_KEY_LIVE: u8 = 4;
+
+/// A one-line failure with a given exit status.
+fn fail_with(status: u8, msg: &str) -> ExitCode {
+    eprintln!("crucible-term: {msg}");
+    ExitCode::from(status)
+}
+
+/// The message for a daemon that closed the connection on `new` or `has` (it predates 0.8.0).
+fn too_old(c: &Conn, verb: &str) -> String {
+    format!(
+        "the daemon (build {}) does not know `cterm {verb}` (it predates 0.8.0); restart cterm.service to gain it",
+        c.build
+    )
+}
+
+/// Resolve `--working-directory` (or the current directory) to an absolute directory.
+fn resolve_cwd(requested: Option<&std::path::Path>) -> Result<std::path::PathBuf, String> {
+    let current = std::env::current_dir().map_err(|e| format!("the current directory: {e}"))?;
+    let Some(d) = requested else {
+        return Ok(current);
+    };
+    let abs = current.join(d);
+    if abs.is_dir() {
+        Ok(abs)
+    } else {
+        Err(format!(
+            "--working-directory {}: not a directory",
+            d.display()
+        ))
+    }
+}
+
+/// 32 lowercase hex digits from 16 bytes of `/dev/urandom`.
+fn random_key() -> Result<String, String> {
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .map_err(|e| format!("/dev/urandom: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// `cterm new`: start a keyed session in the daemon with no window; print its key.
+pub fn new(a: NewArgs) -> ExitCode {
+    let key = match a.key {
+        Some(k) if !wire::valid_key(&k) => {
+            return fail("the daemon refused: bad-key (want 32 lowercase hex digits)");
+        }
+        Some(k) => k,
+        None => match random_key() {
+            Ok(k) => k,
+            Err(e) => return fail(&e),
+        },
+    };
+    let cwd = match resolve_cwd(a.working_directory.as_deref()) {
+        Ok(d) => d,
+        Err(e) => return fail(&e),
+    };
+    let argv = a
+        .exec
+        .unwrap_or_else(|| vec![crate::shell(std::env::var_os("SHELL"))]);
+    let env = crate::spawn_env::strip_cde_vars(crucible_term_core::pty::inherited_env());
+    let msg = Msg::New(wire::New {
+        argv,
+        cwd,
+        env,
+        overrides: a.overrides,
+        title: a.title,
+        key: key.clone(),
+    });
+    let mut c = match Conn::open() {
+        Ok(c) => c,
+        Err(e) => return fail_with(EXIT_NO_DAEMON, &e),
+    };
+    match c.request_kind(&msg, REPLY_BUDGET) {
+        Ok(Msg::Opened { .. }) => {
+            println!("{key}");
+            ExitCode::SUCCESS
+        }
+        Ok(Msg::Refused { reason }) if reason == "key-live" => fail_with(
+            EXIT_KEY_LIVE,
+            &format!("a session with key {key} is already live"),
+        ),
+        Ok(Msg::Refused { reason }) if reason == "bad-key" => {
+            fail("the daemon refused: bad-key (want 32 lowercase hex digits)")
+        }
+        Ok(Msg::Refused { reason }) => fail(&format!("the daemon refused: {reason}")),
+        Ok(m) => fail(&format!("the daemon answered {m:?} to new")),
+        Err((true, _)) => fail_with(EXIT_NO_DAEMON, &too_old(&c, "new")),
+        Err((false, e)) => fail_with(EXIT_NO_DAEMON, &e),
+    }
+}
+
+/// `cterm has [HOST:]SESSION`: exit 0 when the session is live, 1 when not.
+pub fn has(t: Target) -> ExitCode {
+    if let Some(h) = &t.host {
+        return match run_ssh(&["--", h, "cterm", "has", &t.session], false) {
+            Ok(c) => code(c),
+            Err(e) => fail_with(255, &format!("cannot start ssh: {e}")),
+        };
+    }
+    let mut c = match Conn::open() {
+        Ok(c) => c,
+        Err(e) => return fail_with(EXIT_NO_DAEMON, &e),
+    };
+    let m = Msg::Has {
+        token: t.session.clone(),
+    };
+    match c.request_kind(&m, REPLY_BUDGET) {
+        Ok(Msg::Attached { .. }) => ExitCode::SUCCESS,
+        Ok(Msg::Refused { reason }) => fail(&refusal(&reason, &t.session)),
+        Ok(m) => fail(&format!("the daemon answered {m:?} to has")),
+        Err((true, _)) => fail_with(EXIT_NO_DAEMON, &too_old(&c, "has")),
+        Err((false, e)) => fail_with(EXIT_NO_DAEMON, &e),
     }
 }
 

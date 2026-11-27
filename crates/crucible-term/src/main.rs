@@ -78,6 +78,8 @@ fn main() -> ExitCode {
         Ok(cli::Parsed::Ls(host)) => return attach::ls(host),
         Ok(cli::Parsed::Attach(t)) => return attach::attach(t),
         Ok(cli::Parsed::Kill(t)) => return attach::kill(t),
+        Ok(cli::Parsed::New(a)) => return attach::new(a),
+        Ok(cli::Parsed::Has(t)) => return attach::has(t),
         Ok(cli::Parsed::Run(c)) => c,
         Err(e) => {
             let args: Vec<OsString> = std::env::args_os().skip(1).collect();

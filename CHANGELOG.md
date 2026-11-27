@@ -2,7 +2,22 @@
 
 All notable changes to crucible-term are recorded here, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
-crucible-term uses pre-1.0 semantic versioning: a breaking change to the config or the command-line contract CDE spawns through bumps the minor version; anything else bumps the patch.
+crucible-term uses pre-1.0 semantic versioning: a breaking change or a new feature bumps the minor version; a fix bumps the patch.
+
+## 0.8.0 — 2026-11-27
+
+Windowless sessions: the daemon can start and hold a keyed session with no display, for resident agents started by a systemd user unit. A minor bump: new commands and wire messages.
+
+### Added
+
+- `cterm new [--key KEY] [--working-directory DIR] [-o KEY=VAL]... [--title T] [-e CMD [ARG]...]` starts a session in the per-user daemon with no window and no display, and prints its key. With `--key` of a live session it starts nothing (exit 4), the atomic "start unless live". Exit status: 0 started, 1 refused, 2 usage, 3 daemon unreachable or older than 0.8.0, 4 key already live.
+- `cterm has [HOST:]SESSION` exits 0 when the session is live and 1 when not; 3 when the daemon is unreachable or too old; 255 when ssh cannot be started.
+- Wire messages `New` (tag 17) and `Has` (tag 18); the protocol version stays 3, and a daemon older than 0.8.0 drops the connection on them (the client says to restart `cterm.service`).
+
+### Changed
+
+- A windowless session is exempt from `detached-timeout` and never gets a window; it lists as `detached` in `cterm ls`.
+- The version rule is restated as semver before 1.0: a breaking change or a new feature bumps the minor, a fix bumps the patch.
 
 ## 0.7.0 — 2026-11-26
 

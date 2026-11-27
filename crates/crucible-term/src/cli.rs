@@ -4,6 +4,8 @@
 //! cterm [--standalone] [--working-directory DIR] [-o KEY=VALUE]... [--app-id ID] [--title T] [-e CMD [ARG]...]
 //! cterm daemon [--help]
 //! cterm ls [HOST] | cterm attach [HOST:]SESSION | cterm kill [HOST:]SESSION
+//! cterm new [--key KEY] [--working-directory DIR] [-o KEY=VALUE]... [--title T] [-e CMD [ARG]...]
+//! cterm has [HOST:]SESSION
 //! ```
 //!
 //! Everything after `-e` is the child's argv, verbatim (CDE's `exec-flag`), so `--help` after
@@ -15,10 +17,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// The usage text (`--help` prints it on stdout; errors print it on stderr).
-pub const USAGE: &str = "usage: cterm [OPTIONS] [-e CMD [ARG]...]\n\nOpen a terminal window running CMD (default: $SHELL, fallback /bin/sh); the exit status is\nthe child's (128 + signal when killed).\n\n  -e CMD [ARG]...          run CMD with its arguments; everything after -e is the argv\n  --working-directory DIR  start the child in DIR (a missing DIR warns and uses the current dir)\n  -o, --override KEY=VAL   override a config key (repeatable), e.g. -o pad=6x6\\ center\n                           -o font=Mono:size=12 -o colors.alpha=0.9 -o scrollback=5000\n  --app-id ID              xdg app id (default crucible-term)\n  --title TITLE            initial window title (the child can still change it)\n  --standalone             run this window in-process even when config `mode` is daemon/auto\n  --build                  print the tool-scoped build id (40-hex commit, `-dirty` if modified)\n  --version                print `cterm <semver> (<build id>)`\n  -h, --help               print this usage and exit 0\n\nSubcommands:\n  daemon                   run the per-user window daemon (see `cterm daemon --help`)\n  ls [HOST]                list the daemon's sessions (see `cterm ls --help`)\n  attach [HOST:]SESSION    view and type into a session from this terminal\n  kill [HOST:]SESSION      close a session as a window close does\n\nDaemon mode reaches $XDG_RUNTIME_DIR/cterm/daemon.sock; config `daemon-start` is `service`\n(default: connect only, a missing socket runs standalone) or `spawn` (start the daemon if absent).\n\nConfig: $XDG_CONFIG_HOME/crucible-term/config.kdl (fallback ~/.config/crucible-term/config.kdl).\n";
+pub const USAGE: &str = "usage: cterm [OPTIONS] [-e CMD [ARG]...]\n\nOpen a terminal window running CMD (default: $SHELL, fallback /bin/sh); the exit status is\nthe child's (128 + signal when killed).\n\n  -e CMD [ARG]...          run CMD with its arguments; everything after -e is the argv\n  --working-directory DIR  start the child in DIR (a missing DIR warns and uses the current dir)\n  -o, --override KEY=VAL   override a config key (repeatable), e.g. -o pad=6x6\\ center\n                           -o font=Mono:size=12 -o colors.alpha=0.9 -o scrollback=5000\n  --app-id ID              xdg app id (default crucible-term)\n  --title TITLE            initial window title (the child can still change it)\n  --standalone             run this window in-process even when config `mode` is daemon/auto\n  --build                  print the tool-scoped build id (40-hex commit, `-dirty` if modified)\n  --version                print `cterm <semver> (<build id>)`\n  -h, --help               print this usage and exit 0\n\nSubcommands:\n  daemon                   run the per-user window daemon (see `cterm daemon --help`)\n  ls [HOST]                list the daemon's sessions (see `cterm ls --help`)\n  attach [HOST:]SESSION    view and type into a session from this terminal\n  kill [HOST:]SESSION      close a session as a window close does\n  new [OPTIONS]            start a session in the daemon with no window; prints its key\n  has [HOST:]SESSION       exit 0 when the session is live, 1 when not\n\nDaemon mode reaches $XDG_RUNTIME_DIR/cterm/daemon.sock; config `daemon-start` is `service`\n(default: connect only, a missing socket runs standalone) or `spawn` (start the daemon if absent).\n\nConfig: $XDG_CONFIG_HOME/crucible-term/config.kdl (fallback ~/.config/crucible-term/config.kdl).\n";
 
 /// The `cterm daemon --help` text.
-pub const DAEMON_USAGE: &str = "usage: cterm daemon [-h | --help]\n\nRun the per-user crucible-term daemon in the foreground: one daemon serves the user (not one per\ndisplay) and owns the PTYs and windows of every `cterm` thin client (config `mode daemon`, or\n`auto` with a CDE grant). It starts with no Wayland connection and connects to the display the\nfirst client's open names; while connected, an open from another display is refused\n`other-display` and that client runs standalone. Normally the systemd user unit cterm.service\nruns it (socket-activated by cterm.socket); config `daemon-start \"spawn\"` makes clients start it\nthemselves instead.\n\nSocket: $XDG_RUNTIME_DIR/cterm/daemon.sock (lock: daemon.lock beside it); a listener passed by\nsystemd (LISTEN_FDS) is used when present, else the daemon binds the path.\nLog:    journalctl --user -u cterm for the service; $XDG_STATE_HOME/crucible-term/daemon.log when\n        a client spawned it.\nIt stays resident after its last window; config `daemon-linger N` exits after N idle seconds.\nIf its Wayland connection is lost, sessions stay live and it retries that display every second;\nthe next open from any display while it is lost is adopted instead. After a reconnect, config\n`detached-timeout N` closes sessions no client reclaims within N seconds.\nKilling the daemon closes every window. With config `scrollback-persist #true` it keeps a record of\neach keyed session in $XDG_STATE_HOME/crucible-term/sessions/ and replays it on the next open\nwith that key; SIGTERM or SIGHUP then saves every session and exits 0 (SIGKILL saves nothing).\n";
+pub const DAEMON_USAGE: &str = "usage: cterm daemon [-h | --help]\n\nRun the per-user crucible-term daemon in the foreground: one daemon serves the user (not one per\ndisplay) and owns the PTYs and windows of every `cterm` thin client (config `mode daemon`, or\n`auto` with a CDE grant). It starts with no Wayland connection and connects to the display the\nfirst client's open names; while connected, an open from another display is refused\n`other-display` and that client runs standalone. Normally the systemd user unit cterm.service\nruns it (socket-activated by cterm.socket); config `daemon-start \"spawn\"` makes clients start it\nthemselves instead.\n\nSocket: $XDG_RUNTIME_DIR/cterm/daemon.sock (lock: daemon.lock beside it); a listener passed by\nsystemd (LISTEN_FDS) is used when present, else the daemon binds the path.\nLog:    journalctl --user -u cterm for the service; $XDG_STATE_HOME/crucible-term/daemon.log when\n        a client spawned it.\nIt stays resident after its last window; config `daemon-linger N` exits after N idle seconds.\nIf its Wayland connection is lost, sessions stay live and it retries that display every second;\nthe next open from any display while it is lost is adopted instead. After a reconnect, config\n`detached-timeout N` closes sessions no client reclaims within N seconds (a windowless session,\nstarted by `cterm new`, is exempt).\nKilling the daemon closes every window. With config `scrollback-persist #true` it keeps a record of\neach keyed session in $XDG_STATE_HOME/crucible-term/sessions/ and replays it on the next open\nwith that key; SIGTERM or SIGHUP then saves every session and exits 0 (SIGKILL saves nothing).\n";
 
 /// The `cterm ls --help` text.
 pub const LS_USAGE: &str = "usage: cterm ls [HOST]\n\nList the sessions of the per-user daemon, one line each: id, short key (first 8 hex, or -),\npid, COLSxROWS, window or detached, viewer count, title, working directory. An empty list\nprints nothing. With HOST, runs `ssh -- HOST cterm ls` and relays its exit status.\n\nThe daemon is reached at $XDG_RUNTIME_DIR/cterm/daemon.sock (socket activation may start it);\nno daemon is spawned and nothing runs standalone. Exit 0, 1 when the daemon is unreachable,\n2 on a usage error.\n";
@@ -28,6 +30,12 @@ pub const ATTACH_USAGE: &str = "usage: cterm attach [HOST:]SESSION\n\nView a run
 
 /// The `cterm kill --help` text.
 pub const KILL_USAGE: &str = "usage: cterm kill [HOST:]SESSION\n\nClose a session as a window close does (SIGHUP, then the grace) and wait for its exit.\nSESSION is a decimal id or a hex key prefix (see `cterm ls`). With HOST, runs\n`ssh -- HOST cterm kill SESSION` and relays its exit status.\n\nExit 0 when the session exited, 1 when the daemon refused (no such session, ambiguous) or is\nunreachable, 2 on a usage error.\n";
+
+/// The `cterm new --help` text.
+pub const NEW_USAGE: &str = "usage: cterm new [--key KEY] [--working-directory DIR] [-o KEY=VAL]... [--title T] [-e CMD [ARG]...]\n\nStart a session in the per-user daemon with no window and no display, running CMD (default:\n$SHELL, fallback /bin/sh), and print its key (32 lowercase hex digits) and a newline on stdout.\nThe session lists in `cterm ls` as detached and is reached with `cterm attach`; it never gets a\nwindow and `detached-timeout` does not close it. Local only: there is no HOST: form.\n\n  --key KEY                use this key instead of a random one; when a session with the key is\n                           live, nothing starts (exit 4), so `cterm new --key KEY` is \"start\n                           unless live\"\n  --working-directory DIR  start the child in DIR (relative to the current directory; a missing\n                           DIR is refused, exit 1)\n  -o, --override KEY=VAL   override a config key (repeatable)\n  --title TITLE            the title `cterm ls` shows until the child sets one\n  -e CMD [ARG]...          run CMD; everything after -e is the argv\n\nThe child gets this environment minus the CDE grant and session variables.\n\nExit status: 0 started, 1 refused (bad key, spawn failure; the reason on stderr), 2 usage error,\n3 the daemon is unreachable or predates 0.8.0 (restart cterm.service), 4 the key is already live.\n";
+
+/// The `cterm has --help` text.
+pub const HAS_USAGE: &str = "usage: cterm has [HOST:]SESSION\n\nAsk whether SESSION (a decimal id or a hex key prefix, see `cterm ls`) names one live session of\nthe per-user daemon. Prints nothing; changes nothing; the answer is as of now.\n\nExit status: 0 live, 1 not live (no such session, or the prefix is ambiguous: message on\nstderr), 2 usage error, 3 the daemon is unreachable or predates 0.8.0 (restart cterm.service).\n\nWith HOST, runs `ssh -- HOST cterm has SESSION` and relays its exit status; the remote needs\ncterm 0.8.0 or later (an older one answers with its usage error, 2). An ssh that cannot be\nstarted exits 255.\n";
 
 /// Where an `attach` or `kill` goes: a session token, on this host or (via ssh) on `host`.
 #[derive(Debug, PartialEq, Eq)]
@@ -47,6 +55,10 @@ pub enum Sub {
     Attach,
     /// `cterm kill`.
     Kill,
+    /// `cterm new`.
+    New,
+    /// `cterm has`.
+    Has,
 }
 
 impl Sub {
@@ -56,6 +68,8 @@ impl Sub {
             Sub::Ls => LS_USAGE,
             Sub::Attach => ATTACH_USAGE,
             Sub::Kill => KILL_USAGE,
+            Sub::New => NEW_USAGE,
+            Sub::Has => HAS_USAGE,
         }
     }
 
@@ -64,6 +78,8 @@ impl Sub {
             Sub::Ls => "ls",
             Sub::Attach => "attach",
             Sub::Kill => "kill",
+            Sub::New => "new",
+            Sub::Has => "has",
         }
     }
 
@@ -72,6 +88,8 @@ impl Sub {
             "ls" => Some(Sub::Ls),
             "attach" => Some(Sub::Attach),
             "kill" => Some(Sub::Kill),
+            "new" => Some(Sub::New),
+            "has" => Some(Sub::Has),
             _ => None,
         }
     }
@@ -134,9 +152,60 @@ fn parse_sub(sub: Sub, rest: &[OsString]) -> Result<Parsed, CliError> {
         (Sub::Ls, [h]) => Err(err(format!("bad host {h:?} ({HOST_RULE})"))),
         (Sub::Attach, [t]) => Ok(Parsed::Attach(target(t).map_err(err)?)),
         (Sub::Kill, [t]) => Ok(Parsed::Kill(target(t).map_err(err)?)),
+        (Sub::Has, [t]) => Ok(Parsed::Has(target(t).map_err(err)?)),
+        (Sub::New, _) => parse_new(rest),
         (_, []) => Err(err("needs [HOST:]SESSION".into())),
         _ => Err(err(format!("unexpected arguments {words:?}"))),
     }
+}
+
+/// Parse the words after `new`. A `--key` is not checked here: the client refuses a bad one
+/// (exit 1) as the daemon would.
+fn parse_new(rest: &[OsString]) -> Result<Parsed, CliError> {
+    let err = |m: String| CliError(format!("new: {m}"));
+    let mut a = NewArgs::default();
+    let mut it = rest.iter().cloned();
+    while let Some(arg) = it.next() {
+        let Some(w) = arg.to_str() else {
+            return Err(err(format!("argument {arg:?} is not valid UTF-8")));
+        };
+        let (flag, inline) = match w.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (w, None),
+        };
+        let mut value = || -> Result<OsString, CliError> {
+            if let Some(v) = &inline {
+                return Ok(v.into());
+            }
+            it.next()
+                .ok_or_else(|| err(format!("{flag} needs a value")))
+        };
+        let mut text = |flag: &str| -> Result<String, CliError> {
+            value()?
+                .into_string()
+                .map_err(|_| err(format!("{flag} value is not valid UTF-8")))
+        };
+        match flag {
+            "-h" | "--help" if inline.is_none() && rest.len() == 1 => {
+                return Ok(Parsed::SubHelp(Sub::New));
+            }
+            "--build" if inline.is_none() && rest.len() == 1 => return Ok(Parsed::Build),
+            "--version" if inline.is_none() && rest.len() == 1 => return Ok(Parsed::Version),
+            "-e" if inline.is_none() => {
+                let cmd: Vec<OsString> = it.by_ref().collect();
+                if cmd.is_empty() {
+                    return Err(err("-e needs a command".into()));
+                }
+                a.exec = Some(cmd);
+            }
+            "--key" => a.key = Some(text(flag)?),
+            "--working-directory" => a.working_directory = Some(PathBuf::from(value()?)),
+            "-o" | "--override" => a.overrides.push(text(flag)?),
+            "--title" => a.title = Some(text(flag)?),
+            _ => return Err(err(format!("unknown argument {w:?}"))),
+        }
+    }
+    Ok(Parsed::New(a))
 }
 
 /// What the command line asks for.
@@ -162,6 +231,25 @@ pub enum Parsed {
     Attach(Target),
     /// `cterm kill [HOST:]SESSION`.
     Kill(Target),
+    /// `cterm new [OPTIONS]`.
+    New(NewArgs),
+    /// `cterm has [HOST:]SESSION`.
+    Has(Target),
+}
+
+/// The options of `cterm new`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct NewArgs {
+    /// `--key`, unchecked.
+    pub key: Option<String>,
+    /// The child's argv after `-e`; `None` means the shell.
+    pub exec: Option<Vec<OsString>>,
+    /// `--working-directory`.
+    pub working_directory: Option<PathBuf>,
+    /// `-o` values, raw `key=value`, in order.
+    pub overrides: Vec<String>,
+    /// `--title`.
+    pub title: Option<String>,
 }
 
 /// The options of a window run.
@@ -375,5 +463,55 @@ mod tests {
         // After -e, `ls` is the child's.
         assert_eq!(run(&["-e", "ls"]).exec.unwrap(), ["ls"]);
         assert_eq!(usage_of(&["kill".into()]), KILL_USAGE);
+    }
+
+    #[test]
+    fn new_and_has_subcommands() {
+        assert_eq!(p(&["new", "--help"]), Ok(Parsed::SubHelp(Sub::New)));
+        assert_eq!(p(&["has", "-h"]), Ok(Parsed::SubHelp(Sub::Has)));
+        assert_eq!(p(&["new", "--version"]), Ok(Parsed::Version));
+        assert_eq!(
+            p(&["has", "h:ab12"]),
+            Ok(Parsed::Has(Target {
+                host: Some("h".into()),
+                session: "ab12".into()
+            }))
+        );
+        let Ok(Parsed::New(a)) = p(&[
+            "new",
+            "--key=k",
+            "--working-directory",
+            "d",
+            "-o",
+            "x=1",
+            "--title",
+            "T",
+            "-e",
+            "sh",
+            "--help",
+        ]) else {
+            panic!("new")
+        };
+        assert_eq!(a.key.as_deref(), Some("k"));
+        assert_eq!(a.working_directory, Some("d".into()));
+        assert_eq!(
+            (a.overrides, a.title.as_deref()),
+            (vec!["x=1".into()], Some("T"))
+        );
+        assert_eq!(a.exec.unwrap(), ["sh", "--help"]);
+        assert_eq!(p(&["new"]), Ok(Parsed::New(NewArgs::default())));
+        for bad in [
+            &["new", "-e"][..],
+            &["new", "--key"],
+            &["new", "--bogus"],
+            &["new", "host:x"],
+            &["new", "--title"],
+            &["has"],
+            &["has", "a", "b"],
+            &["has", "h:"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(usage_of(&["new".into()]), NEW_USAGE);
     }
 }
