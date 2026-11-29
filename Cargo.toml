@@ -65,3 +65,15 @@ missing_docs = "warn"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+# Build-output size (fleet measurement: a cold gate-shaped build 13.9 GB -> 4.9 GB,
+# indicative, 2026-11-29). Full debuginfo for one session:
+#   CARGO_PROFILE_DEV_DEBUG=full cargo ... --config 'profile.dev.package."*".debug=true'
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+incremental = false
