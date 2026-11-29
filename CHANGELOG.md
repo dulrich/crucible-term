@@ -2,7 +2,7 @@
 
 All notable changes to crucible-term are recorded here, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) style.
 
-crucible-term uses pre-1.0 semantic versioning: a breaking change or a new feature bumps the minor version; a fix bumps the patch.
+crucible-term uses pre-1.0 semantic versioning: a breaking change bumps the minor version; anything else (features and fixes) bumps the patch.
 
 ## 0.8.0 — 2026-11-27
 
