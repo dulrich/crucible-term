@@ -1,13 +1,15 @@
 # crucible-term
 
-The terminal for Crucible Dev Env (CDE): a Rust Wayland terminal built on the rio-vt core, with a fast CPU renderer and light resource use. It is designed to grow into a per-user daemon whose sessions survive window loss and can be attached to from other hosts.
+The terminal for Crucible Dev Env (CDE): a Rust Wayland terminal built on the rio-vt core, with a fast CPU renderer and light resource use.
 
-The executable is `cterm` (the crate and project are `crucible-term`). The current release is 0.7.0. It runs either as a standalone per-window terminal or as a thin client of a per-user daemon that owns every PTY, and its sessions survive a lost Wayland connection and reattach. `cterm attach` views a running session from any terminal, locally or over ssh (see Attach). Release history is in [`CHANGELOG.md`](CHANGELOG.md).
+The executable is `cterm` (the crate and project are `crucible-term`). The current release is 0.8.0. It runs either as a standalone per-window terminal or as a thin client of a per-user daemon (the systemd user service `cterm.service`) that owns every PTY, and its sessions survive a lost Wayland connection and reattach. `cterm attach` views a running session from any terminal, locally or over ssh, and `cterm new` starts a session with no window at all (see Attach). Release history is in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Usage
 
 ```
-cterm [--working-directory DIR] [-o KEY=VALUE]... [--app-id ID] [--title T] [-e CMD [ARG]...]
+cterm [--standalone] [--working-directory DIR] [-o KEY=VALUE]... [--app-id ID] [--title T] [-e CMD [ARG]...]
+cterm ls|attach|kill|new|has ...   (see Attach)
+cterm daemon                       (the per-user daemon; normally started by cterm.socket, see Modes)
 ```
 
 - `-e CMD [ARG]...` runs CMD; everything after `-e` is the child's argv, verbatim. Without it the window runs `$SHELL` (fallback `/bin/sh`).
@@ -66,7 +68,7 @@ A broken file never stops the terminal: each problem prints one `crucible-term: 
 ## Modes
 
 - Config key `mode` (file `mode "auto"` or `-o mode=…`): `standalone` (default, phase-1 behaviour: the window runs in this process), `daemon` (this `cterm` is a thin client of the per-user daemon, which owns the PTY and the window), or `auto` (the daemon only when the spawn carries `CRUCIBLE_WINDOW_GRANT`, else standalone). `--standalone` forces standalone whatever the config says.
-- `auto` stays standalone in practice until CDE grants window identity: the daemon answers a granted `open` with `no-identity`, and the client falls back.
+- Under CDE, `auto` runs each spawned window through the daemon: CDE mints the grant and advertises the window-identity protocol. A granted `open` on a compositor without that protocol is answered `no-identity`, and the client falls back to standalone.
 - One daemon serves the user, not one per display. Socket: `$XDG_RUNTIME_DIR/cterm/daemon.sock` in a `0700` directory (`WAYLAND_DISPLAY` plays no part, so an ssh login reaches the same socket); only the daemon's own UID is served. Lock: `daemon.lock` beside it, taken by a client that spawns the daemon.
 - Start rule, config key `daemon-start`: `"service"` (default) only connects; the daemon is the systemd user unit `cterm.service`, socket-activated by `cterm.socket` (`cterm daemon` uses the listener systemd passes, else binds the path itself), and a missing or refusing socket makes the client run standalone with a one-line reason. `"spawn"` makes the client start `cterm daemon` itself (detached, under the lock) when nothing listens, for nested harnesses and hosts without the unit. Any other value warns and the default applies.
 - Log: a service-started daemon logs to the journal (`journalctl --user -u cterm`); a client-spawned one appends to `$XDG_STATE_HOME/crucible-term/daemon.log` (fallback `~/.local/state/crucible-term/daemon.log`).
@@ -103,8 +105,8 @@ CDE spawns the terminal directly (no shell) as `[terminal, <terminal-args…>, <
 terminal "/path/to/cterm" exec-flag="-e"
 ```
 
-with the existing `terminal-args "-o" "pad={gap}x{gap} center"` unchanged. Switching CDE to cterm is the user's decision.
+with the existing `terminal-args "-o" "pad={gap}x{gap} center"` unchanged. To run the windows through the daemon, also set `mode "auto"` in the cterm config: CDE grants each window it spawns an identity and a session key, which `auto` needs (see Modes).
 
 ## Install
 
-Build with `cargo build --release`, then install the binary as `cterm` (for example `~/.local/bin/cterm`) and the launcher entry `share/cterm.desktop` into `~/.local/share/applications` (CDE's `Super+Return` launcher lists it as a TERM row). A binary left under the old name `crucible-term` can be removed.
+Build with `cargo build --release`, then install the binary as `~/.local/bin/cterm` (the path `cterm.service` runs) and the launcher entry `share/cterm.desktop` into `~/.local/share/applications` (CDE's `Super+Return` launcher lists it as a TERM row). For the daemon, install `share/systemd/cterm.socket` and `share/systemd/cterm.service` into `~/.local/share/systemd/user/`, then run `systemctl --user daemon-reload`, `systemctl --user enable --now cterm.socket` and `loginctl enable-linger`, so sessions outlive a logout. A running daemon keeps its old binary until `systemctl --user restart cterm.service`, which ends every shell in it. For `HOST:` forms, the far host needs the same install. A binary left under the old name `crucible-term` can be removed.
