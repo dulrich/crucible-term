@@ -13,10 +13,12 @@
 //! OSC 52 (`ClipboardStore` / `ClipboardLoad`), BEL, and child-facing replies (`PtyWrite`).
 //!
 //! The ED 1 correction (rio-vt's inherited `CSI 1 J` bug) lives in a private `Handler`
-//! wrapper; see `ed1.rs`.
+//! wrapper; see `ed1.rs`. The capability-reply correction (rio-vt claims sixel, iTerm2 and
+//! kitty graphics the renderer does not paint) lives in `caps.rs`.
 //!
 //! No Wayland or GUI dependency; snapshot and delta logic does no I/O.
 
+mod caps;
 pub mod delta;
 mod ed1;
 pub mod input;

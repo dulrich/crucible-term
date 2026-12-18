@@ -4,6 +4,12 @@ All notable changes to crucible-term are recorded here, in the [Keep a Changelog
 
 crucible-term uses pre-1.0 semantic versioning: a breaking change bumps the minor version; anything else (features and fixes) bumps the patch.
 
+## Unreleased
+
+### Fixed
+
+- The terminal no longer claims image protocols it does not paint. DA1 (`CSI c`) drops the sixel bit from rio-vt's reply, and XTGETTCAP answers `sixel`, `iterm2` and `TK`/`kitty` as not-found. Viewers that probe before drawing (`timg` probes DA1 for the sixel bit) now fall back to block or symbol output instead of emitting graphics data the renderer discards, so an image is on screen rather than blank. Painting sixel and kitty graphics is roadmap WP-5.
+
 ## 0.8.0 — 2026-11-27
 
 Windowless sessions: the daemon can start and hold a keyed session with no display, for resident agents started by a systemd user unit. A minor bump: new commands and wire messages.

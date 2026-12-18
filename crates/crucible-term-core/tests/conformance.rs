@@ -171,7 +171,12 @@ fn replies_for_the_child() {
         let mut s = probe(input);
         String::from_utf8(s.take_replies()).unwrap()
     };
-    assert!(reply("\x1b[c").starts_with("\x1b[?"), "DA1");
+    assert_eq!(reply("\x1b[c"), "\x1b[?62;6;22;52c", "DA1 claims no sixel");
+    assert_eq!(
+        reply("\x1bP+q736978656C;436F\x1b\\"),
+        "\x1bP0+r736978656C\x1b\\\x1bP1+r436F=323536\x1b\\",
+        "XTGETTCAP: sixel not found, Co still answered"
+    );
     assert_eq!(reply("\x1b[3;5H\x1b[6n"), "\x1b[3;5R", "DSR CPR");
     assert!(
         reply("\x1b[?2004h\x1b[?2004$p").contains("2004;1$y"),

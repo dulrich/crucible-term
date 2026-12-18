@@ -1,6 +1,7 @@
 //! The rio-vt adapter. This is the only module that names rio-vt types; everything it hands
 //! out is a CDE-owned type from [`crate::model`].
 
+use crate::caps;
 use crate::ed1::Ed1Fix;
 use crate::input::{MouseEncoding, MouseMode, TermModes};
 use crate::model::{
@@ -44,7 +45,11 @@ impl EventListener for Listener {
     fn send_event(&self, event: RioEvent, _id: WindowId) {
         let primary = |t: &ClipboardType| matches!(t, ClipboardType::Selection);
         self.with(|s| match event {
-            RioEvent::PtyWrite(_, text) => s.replies.extend_from_slice(text.as_bytes()),
+            // Replies corrected on the way out: rio-vt claims image protocols the renderer
+            // does not paint (see `caps.rs`).
+            RioEvent::PtyWrite(_, text) => s
+                .replies
+                .extend_from_slice(caps::correct_reply(&text).as_bytes()),
             RioEvent::Title(_, title) => s.events.push(Event::Title(title)),
             RioEvent::ResetTitle => s.events.push(Event::Title(String::new())),
             // The event carries no path; `Session::feed` fills it from `current_directory`.
