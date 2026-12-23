@@ -43,6 +43,15 @@ include "~/.config/cde/terminal-theme/cterm.kdl"   // read another config file i
 
 A broken file never stops the terminal: each problem prints one `crucible-term: config: <file>:<line>: <msg>` line on stderr and that key keeps its default; a whole-file syntax error keeps all defaults. Unknown keys warn and are ignored.
 
+### Recommended fonts
+
+A character the configured font lacks is drawn from whatever other installed font has it, found through fontconfig; with none installed it shows as a missing-glyph box. Two extra fonts cover what terminal programs commonly print:
+
+- Noto Color Emoji (Debian `fonts-noto-color-emoji`): colour emoji.
+- Symbola (Debian `fonts-symbola`), or Noto Sans Symbols and Symbols 2 (`fonts-noto-core`, larger): symbols such as `⏵`, `⏸` and `⎿`, which DejaVu Sans Mono lacks and Claude Code uses.
+
+The font list is read when the first window of a given font, size and scale opens, and later windows share it. After installing a font, close every such window or restart the daemon (which ends its shells); `cterm --standalone` shows the result at once.
+
 ### `-o` keys
 
 | Key | Meaning |
