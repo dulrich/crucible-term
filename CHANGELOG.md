@@ -4,7 +4,7 @@ All notable changes to crucible-term are recorded here, in the [Keep a Changelog
 
 crucible-term uses semantic versioning. Before 1.0, a breaking change or a new feature bumps the minor version; anything else bumps the patch. Releases up to 0.8.0 could ship a feature as a patch.
 
-## Unreleased
+## 0.8.1 — 2026-12-27
 
 ### Fixed
 
