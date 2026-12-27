@@ -2,7 +2,7 @@
 
 The terminal for Crucible Dev Env (CDE): a Rust Wayland terminal built on the rio-vt core, with a fast CPU renderer and light resource use.
 
-The executable is `cterm` (the crate and project are `crucible-term`). The current release is 0.8.0. It runs either as a standalone per-window terminal or as a thin client of a per-user daemon (the systemd user service `cterm.service`) that owns every PTY, and its sessions survive a lost Wayland connection and reattach. `cterm attach` views a running session from any terminal, locally or over ssh, and `cterm new` starts a session with no window at all (see Attach). Release history is in [`CHANGELOG.md`](CHANGELOG.md).
+The executable is `cterm` (the crate and project are `crucible-term`). It runs either as a standalone per-window terminal or as a thin client of a per-user daemon (the systemd user service `cterm.service`) that owns every PTY, and its sessions survive a lost Wayland connection and reattach. `cterm attach` views a running session from any terminal, locally or over ssh, and `cterm new` starts a session with no window at all (see Attach). Release history is in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Usage
 
